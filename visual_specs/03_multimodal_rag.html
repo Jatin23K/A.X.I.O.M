@@ -124,26 +124,56 @@ INPUT QUERY
 
     <h2>Section 2: Image RAG — ColPali Patch-Based Multi-Vector Retrieval</h2>
     <div class="card">
-        <span class="badge">Building Phase</span>
+        <span class="badge">Visual Pipeline Flowchart</span>
+<pre class="ascii">
+RAW PDF PAGE / IMAGE
+  │
+  ▼
+[ Render to RGB Tensor ] ────────► 1024 × 1024 Image Canvas (Zero OCR text flattening)
+  │
+  ▼
+[ Vision Transformer (ViT) ] ────► Slices into 32 × 32 spatial grid (PaliGemma backbone)
+  │                                Generates 1,024 localized patch embeddings
+  ▼
+[ Multi-Vector Payload ] ────────► Stored in Qdrant with Scalar Quantization (int8)
+  │
+  ▲ (At Query Time)
+[ User Text Query: Q ] ──────────► Embedded into Token Vectors: {q₁, q₂, ..., qₘ}
+  │
+  ▼
+[ ColBERT MaxSim Operator ] ─────► For each query token qᵢ, find max(pⱼ ∈ Page Patches)
+  │                                Compute: Score(Q, D) = Σ(qᵢ) max(pⱼ) (v_qᵢ · v_pⱼ)
+  ▼
+[ Top-K Matched Pages ] ─────────► Direct delivery to VLM (Zero Cross-Encoder required!)
+</pre>
+
+        <span class="badge">The Core Problem: Why Traditional OCR Fails</span>
         <ul>
-            <li><strong>Zero OCR / Zero Text Parsing.</strong> Each PDF page is rendered as a raw 1024×1024 RGB image tensor.</li>
-            <li><strong>Vision Transformer (ViT / PaliGemma)</strong> splits each page into a 32×32 grid = 1,024 spatial patches.</li>
-            <li><strong>Each patch</strong> is assigned its own embedding vector. One page = Multi-Vector Matrix of 1,024 patch vectors.</li>
-            <li><strong>Stored in Qdrant</strong> as a ColBERT-style multi-vector payload.</li>
+            <li><strong>Destroys 2D Reading Order:</strong> Multi-column layouts (research papers, balance sheets) are flattened horizontally into single strings, interleaving unrelated column sentences into semantic garbage.</li>
+            <li><strong>Flattens Financial Tables:</strong> Strips column lines and bounding boxes, decoupling table headers from numerical cells ($14.8M SMB Q2 revenue jumbled with Q1 totals).</li>
+            <li><strong>Blind to Geometry:</strong> Flowcharts, system architecture arrows, and infographics are completely erased during text extraction.</li>
         </ul>
 
-        <span class="badge">Retrieval Phase (MaxSim Late Interaction)</span>
+        <span class="badge">Building Phase (PaliGemma Vision Transformer)</span>
         <ul>
-            <li>User query is tokenized into query token vectors.</li>
-            <li>For each query token, find the Maximum Cosine Similarity patch on each page.</li>
-            <li>Page Score formula: <code>Score = Σ(q∈Q) max(p∈P) (v_q · v_p)</code></li>
-            <li>Returns Top-N highest scoring pages to VLM.</li>
+            <li><strong>Zero OCR / Zero Text Parsing:</strong> Each PDF page is rendered as a raw 1024×1024 RGB image tensor.</li>
+            <li><strong>Vision Transformer (ViT / PaliGemma):</strong> Slices each page into a 32×32 grid = 1,024 spatial visual patches.</li>
+            <li><strong>Patch Embeddings:</strong> Every small spatial patch gets its own vector embedding, preserving native 2D coordinates, table lines, bold weights, and diagrams.</li>
+            <li><strong>Qdrant Storage:</strong> Stored as a ColBERT-style Multi-Vector Matrix (1,024 vectors per page) using scalar quantization (int8) and 128d Matryoshka slicing to control RAM footprint.</li>
         </ul>
 
-        <span class="badge">Why No Re-Ranker is Needed</span>
+        <span class="badge">Retrieval Phase (ColBERT MaxSim Late Interaction)</span>
         <ul>
-            <li>MaxSim already performs fine-grained token-to-patch cross-attention in a single pass.</li>
-            <li>Adding a Cross-Encoder would duplicate the precision gain for 1.5-2.0 seconds extra latency.</li>
+            <li><strong>Query Tokenization:</strong> User text query is embedded into token vectors: Q = {q₁, q₂, ..., qₘ}.</li>
+            <li><strong>MaxSim Alignment:</strong> For every query token qᵢ, scan all 1,024 image patches on the page to find the single maximum cosine similarity match, then sum those maximums across all query tokens.</li>
+            <li><strong>Page Scoring Formula:</strong> <code>Score(Q, D) = Σ(qᵢ ∈ Q) max(pⱼ ∈ D) (v_qᵢ · v_pⱼ)</code></li>
+            <li><strong>Visual Alignment:</strong> "Q2" matches the Q2 column header patch, "Cloud" matches the Cloud row patch, and "Revenue" matches the exact numerical intersection cell.</li>
+        </ul>
+
+        <span class="badge">Why No Cross-Encoder Re-Ranker is Needed</span>
+        <ul>
+            <li>MaxSim inherently performs token-to-patch cross-attention at query time.</li>
+            <li>Achieves Cross-Encoder scoring precision while maintaining Bi-Encoder vector retrieval speed (~30ms in Qdrant), saving 40ms–1500ms of downstream GPU latency.</li>
         </ul>
 
         <span class="badge">Why No Text Normalization</span>
@@ -156,33 +186,60 @@ INPUT QUERY
         <span class="badge">Image Cache (in 01_cache_architecture.html)</span>
         <ul>
             <li>Tier 0: pHash Hamming Distance ≤ 4 (exact/near-duplicate images)</li>
-            <li>Tier 1: CLIP/SigLIP 512d vector cache in Redis RAM</li>
+            <li>Tier 1: CLIP/SigLIP 512d vector cache in Redis RAM (Cosine Similarity ≥ 0.90)</li>
+        </ul>
+
+        <span class="badge">Edge Case: Close-Up vs. Wide-Angle Long Shots</span>
+        <ul>
+            <li><strong>The Problem:</strong> An employee captures a tight 3-inch close-up of an error modal, while another captures a wide-angle 5-foot desk photo containing keyboards, monitors, and coffee cups. pHash misses completely (Hamming > 30), and single-vector CLIP struggles (Cosine ~0.70) because 90% of the embedding is dominated by ambient desk pixels.</li>
+            <li><strong>Solution 1 (Input Guardrail Auto-Cropping):</strong> Pre-processing runs a lightweight object/screen detector (YOLO or bounding-box contour detection) to isolate and crop the active monitor window before pHash/CLIP embedding. Once cropped, Cosine Similarity shoots to ≥0.92, triggering a clean Tier 1 Cache Hit in ~20ms.</li>
+            <li><strong>Solution 2 (ColPali Spatial Patch Fall-Through):</strong> If uncropped, the cache safely misses into the ColPali RAG pipeline. Because ColPali divides the image into a 32×32 grid (1,024 spatial patches), background desk patches are ignored while the localized patches covering the monitor modal hit high MaxSim scores with query tokens, recovering ground truth without hallucination.</li>
         </ul>
     </div>
 
     <h2>Section 3: Audio RAG — Dual-Path Ingestion</h2>
     <div class="card">
-        <span class="badge">The Dual-Path Architecture</span>
+        <span class="badge">The Dual-Path Architecture Flowchart</span>
 <pre class="ascii">
-RAW AUDIO FILE (.wav / .mp3)
-  │
-  ├──► PATH A: SEMANTIC (SPEECH)
-  │    • WhisperX STT → Word-level timestamped transcript
-  │    • Text Embedding → V_speech vector
-  │    • VAD Silence Chunking: 10s-45s windows
-  │
-  └──► PATH B: ACOUSTIC (SOUND)
-       • CLAP Mel-Spectrogram → V_acoustic 512d vector
-       • Chromaprint acoustic fingerprint (Tier 0 Cache)
-       • 10s sliding window chunks
+                    RAW AUDIO FILE (.wav / .mp3)
+                                 │
+        ┌────────────────────────┴────────────────────────┐
+        ▼                                                 ▼
+[ PATH A: LINGUISTIC / SPEECH ]                 [ PATH B: ACOUSTIC / SOUND ]
+Answers: "What was SAID?"                       Answers: "What did it SOUND like?"
+        │                                                 │
+[ PyAnnotate VAD Segmentation ]                 [ 10-Second Mel-Spectrogram Windows ]
+Filters silence >0.5s (10s-45s chunks)          Captures pitch, amplitude, tension
+        │                                                 │
+[ WhisperX STT Core ]                           [ CLAP Contrastive Audio Model ]
+Transcribes spoken words                        Embeds raw acoustic sound wave
+        │                                                 │
+[ CTC Phonetic Forced Alignment ]                         ▼
+Word-level timestamps (±50ms accuracy)          Produces V_acoustic Vector (512d)
+        │                                       (Alarms, screeching, sobbing, applause)
+        ▼                                                 │
+Produces V_speech Vector                                  │
+(Spoken facts, policies, numbers)                         │
+        │                                                 │
+        └────────────────────────┬────────────────────────┘
+                                 │
+                                 ▼
+              [ UNIFIED QDRANT AUDIO PAYLOAD ]
+   { "start": "02:15.100", "end": "02:45.300", "transcript": "...",
+     "vectors": { "speech": V_speech, "acoustic": V_acoustic } }
+                                 │
+                ┌────────────────┴────────────────┐
+                ▼                                 ▼
+   Query: "What did Sarah say?"       Query: "Find loud shouting or alarms"
+   ──► Routes to V_speech             ──► Routes to V_acoustic (CLAP text)
 </pre>
         
         <span class="badge">Unified Qdrant Payload</span>
 <pre class="json">
 {
   "audio_id": "AUD_1042",
-  "start_time": "02:15",
-  "end_time": "02:45",
+  "start_time": "02:15.100",
+  "end_time": "02:45.300",
   "transcript": "Replace valve 4 immediately",
   "vectors": {
     "speech_vec": [0.88, 0.05, ...],
@@ -202,23 +259,54 @@ RAW AUDIO FILE (.wav / .mp3)
 
     <h2>Section 4: Video RAG — 3-Stream Synchronized Temporal Pipeline</h2>
     <div class="card">
-        <span class="badge">Architecture</span>
+        <span class="badge">3-Stream Synchronized Pipeline Flowchart</span>
 <pre class="ascii">
-RAW VIDEO FILE (.mp4)
-  │
-  ├──► 1. VISUAL STREAM
-  │    • PySceneDetect / OpenCV scene-cut detection
-  │    • 1 Keyframe extracted per scene change
-  │    • CLIP/SigLIP → V_visual vector
-  │    • Screen OCR for text on screen
-  │
-  ├──► 2. SPEECH STREAM
-  │    • WhisperX → word-level timestamps
-  │    • Text Embedding → V_speech vector
-  │
-  └──► 3. ACOUSTIC STREAM
-       • CLAP → V_acoustic vector
-       • 10s Mel-Spectrogram chunks
+                        RAW VIDEO FILE (.mp4)
+                                  │
+    ┌─────────────────────────────┼─────────────────────────────┐
+    ▼                             ▼                             ▼
+[ 1. VISUAL STREAM ]      [ 2. SPEECH STREAM ]          [ 3. ACOUSTIC STREAM ]
+What is SEEN on screen?   What words are SPOKEN?        What SOUNDS occur?
+    │                             │                             │
+[ PySceneDetect ]         [ WhisperX STT ]              [ CLAP Audio Encoder ]
+Cuts 216k frames down     Phonetic alignment            10s Mel-Spectrogram windows
+to ~150 keyframes (98%)   Word timestamps (±50ms)       Detects cheers, beeps, clicks
+    │                             │                             │
+[ CLIP / SigLIP ]                 ▼                             ▼
+Embeds visual frame       Produces V_speech             Produces V_acoustic
+    │                             │                             │
+    ▼                             │                             │
+Produces V_visual                 │                             │
+    │                             │                             │
+    └─────────────────────────────┼─────────────────────────────┘
+                                  │
+                                  ▼
+           [ TEMPORAL BOUNDARY CO-INDEXING IN QDRANT ]
+  Bound to shared 10s-30s temporal windows: {start: "42:10", end: "42:40"}
+                                  │
+          ┌───────────────────────┼───────────────────────┐
+          ▼                       ▼                       ▼
+Case 1: "Growth number?"  Case 2: "Crowd reaction?"  Case 3: "Show slide?"
+──► Query V_speech (w=0.85)──► Query V_acoustic (w=0.8)──► Query V_visual (w=0.85)
+──► Returns: "18.4% YoY"  ──► Returns: "Gasps/claps" ──► Displays Keyframe Image
+</pre>
+
+        <span class="badge">Multi-Scale Hierarchical Retrieval Flowchart</span>
+<pre class="ascii">
+USER QUERY: "Where did the user complain that FaceID login failed?"
+                                  │
+                                  ▼
+[ LEVEL 1: HIGH-LEVEL MACRO CHAPTER SEARCH (3-5 Minute Windows) ]
+  • Qdrant queries Coarse Chapter Summary Vectors across entire 2-hour video
+  • Instantly eliminates 95% of irrelevant hours in <5ms
+  • Matched: Chapter 2 ("Biometric Authentication & Login Testing", 05:00-10:00)
+                                  │
+                                  ▼
+[ LEVEL 2: LOW-LEVEL MICRO CLIP SEARCH (10-30 Second Windows) ]
+  • Zooms into ONLY Chapter 2's micro temporal payloads
+  • Stream 1 (Visual CLIP): Matches screenshot of red "FaceID Failed" banner
+  • Stream 2 (Speech WhisperX): Matches transcript "keeps saying retry"
+  • Output: Precision seek point directly to second 07:14 + Screenshot Keyframe
 </pre>
 
         <span class="badge">Temporal Window Synchronization</span>

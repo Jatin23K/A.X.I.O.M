@@ -87,3 +87,19 @@ Video represents the most computationally demanding modality. A.X.I.O.M. splits 
 
 ### Temporal Synchronization & Playback Anchoring
 All three vector streams share a synchronized temporal coordinate: `{"video_id": "VID_902", "timestamp_start_ms": 142000, "timestamp_end_ms": 165000}`. When a query matches, the user response includes an exact deep-link timestamp (`https://player.core.internal/watch?v=VID_902&t=142s`), allowing instant playback at the exact second the answer occurs.
+
+---
+
+## 5. Vector Storage Sizing & Quantization Strategy (RAM vs. Disk Trade-Off)
+
+Because vector indexes live in expensive RAM while raw media and unrounded vectors live on cheap SSD storage, A.X.I.O.M. applies a **two-stage quantization pattern** (compressed index in RAM for fast candidate lookup → full-precision `float32` vectors loaded from SSD only to rescore the top ~50 candidates):
+
+### ColPali RAM Budget Math (Multi-Vector Bottleneck)
+Unlike text/audio/video (which emit a handful of vectors per chunk), ColPali emits **1,024 patch vectors (`128d`) per single PDF page**:
+* **Raw `float32` (4 bytes/dim):** $1,024 \times 128 \times 4\text{ bytes} = \mathbf{512\text{ KB/page}}$ → **`~51.2 GB` raw RAM for 100,000 pages** (before HNSW graph overhead).
+* **Int8 Scalar Quantization (4× smaller):** $\mathbf{128\text{ KB/page}}$ → **`~12.8 GB` for 100,000 pages**.
+* **1-Bit Binary Quantization (32× smaller, Qdrant native):** $\mathbf{16\text{ KB/page}}$ → **`~1.6 GB` RAM for 100,000 pages**. First-pass MaxSim search scans the `1.6 GB` binary index in RAM to retrieve the top ~50 candidate pages, then loads full `float32` patch vectors from SSD solely for those 50 pages to rescore down to the exact top 3–5 pages.
+
+### Audio & Video Quantization (Sparse Named Vectors)
+* **Audio (`speech_vec` + `acoustic_vec`):** ~2 vectors per 30s VAD clip (`~50 KB` per 10-min call; `~3 GB` raw for 10,000 hours). Compressed **4×** via **Int8 Scalar Quantization** in RAM (`< 1 GB`), with full-precision SSD rescoring and RRF rank fusion across the two separate named vectors.
+* **Video (`visual_vec` + `speech_vec` + `acoustic_vec`):** PySceneDetect extracts sparse scene-change keyframes (not raw 30 FPS), emitting ~4–8 vectors/minute (`~170 KB` per 10-min video; `~1 GB` raw for 1,000 hours). Compressed **4×** via **Int8 Scalar Quantization** (`~250 MB` RAM) with RRF fusion across the three separate named vectors.

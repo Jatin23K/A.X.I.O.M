@@ -351,7 +351,7 @@
    ▼
 [ <span class="c-red">8. OUTPUT GUARDRAILS & SAFE FAILURE CHECK</span> ]
    │  Context Relevance < 0.40 ──► <span class="c-amber">SAFE FAILURE: Return Knowledge Gap Message (No Guessing!)</span>
-   │  Groundedness < 1.00     ──► <span class="c-amber">Strip Unbacked Claims + Flag Hallucination</span>
+   │  Groundedness < 0.90     ──► <span class="c-amber">Standard: Trailing Low-Grounding Warning + Skip Cache | Strict (Legal/Fin): Hard Block</span>
    │  Verbatim Citation Mapping: Injects [Ref X] tags linked to exact Page/Timestamp
    ▼
 [ <span class="c-green">9. CACHE WRITE & RESPONSE SERVING</span> ] ──► Write response to Redis under Role-Scoped Key

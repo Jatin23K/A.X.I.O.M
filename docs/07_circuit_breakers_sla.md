@@ -1,7 +1,7 @@
 # A.X.I.O.M. — Module 07: Circuit Breakers, SLAs & Department Routing
-## Multi-Key Pool Rotation · Stateful Circuit Breakers · Tiered Model Routing · 88.6% Cost Reduction
+## Multi-Key Pool Rotation · Stateful Circuit Breakers · Tiered Model Routing · 88.2% Modeled Cost Reduction
 
-> **Elevator Summary:** Enterprise RAG systems must remain resilient under upstream provider rate limits (HTTP 429) or cloud outages (HTTP 503). A.X.I.O.M. implements a Stateful Circuit Breaker backed by a 6-key API pool with automated Round-Robin rotation and a 3-state finite state machine (CLOSED $\to$ OPEN $\to$ HALF-OPEN). If a key trips or an API fails, traffic is rerouted within 0.1ms without user-visible errors. Simultaneously, our Department Model Routing protocol directs queries to the most cost-effective model capable of answering the question (Flash-Lite for HR FAQ, Flash for Engineering, Pro for Legal/Finance), delivering an **88.6% reduction in API operational costs**.
+> **Elevator Summary:** Enterprise RAG systems must remain resilient under upstream provider rate limits (HTTP 429) or cloud outages (HTTP 503). A.X.I.O.M. specifies a Stateful Circuit Breaker backed by a 6-key API pool with automated Round-Robin rotation and a 3-state finite state machine (CLOSED $\to$ OPEN $\to$ HALF-OPEN). Simultaneously, Department Model Routing directs queries to the most cost-effective model capable of answering the question (Flash-Lite for HR FAQ, Flash for Engineering, Pro for Legal/Finance), yielding a **modeled 88.2% reduction in API operational costs** against a monolithic frontier baseline.
 
 ---
 
@@ -49,13 +49,13 @@ Primary (Gemini 2.5 Pro) ──► Fast Fallback (Gemini 2.5 Flash) ──► Li
 
 Enterprise RAG queries vary drastically in cognitive complexity. Using a high-end frontier model for standard HR policy lookups wastes capital; using a lightweight model for multi-jurisdiction legal reasoning risks compliance failures. A.X.I.O.M. routes queries dynamically by department clearance and task profile:
 
-| Department / Domain | Assigned Model Tier | Target Latency | Cost per 1k Tokens | Typical Enterprise Task |
+| Department / Domain | Assigned Model Tier | Delivery & Target Latency | Reference Cost / 1k Tokens | Typical Enterprise Task |
 | :--- | :--- | :---: | :---: | :--- |
-| **HR / Customer Support** | **Gemini 2.5 Flash-Lite** | `< 300ms` | `$0.0001` | Vacation policies, benefits lookup, onboarding FAQs |
-| **Engineering / IT** | **Gemini 2.5 Flash** | `< 800ms` | `$0.0010` | Code documentation, API troubleshooting, architecture queries |
-| **Legal / Compliance / Finance** | **Gemini 2.5 Pro** | `< 2500ms` | `$0.0200` | Contract risk analysis, regulatory compliance, M&A audits |
+| **HR / Customer Support** | **Gemini 2.5 Flash-Lite** | Streaming `< 300ms` TTFT | `$0.0001` | Vacation policies, benefits lookup, onboarding FAQs |
+| **Engineering / IT** | **Gemini 2.5 Flash** | Streaming `< 600ms` TTFT | `$0.0010` | Code documentation, API troubleshooting, architecture queries |
+| **Legal / Compliance / Finance** | **Gemini 2.5 Pro** | Buffered `1.5s – 2.5s` E2E | `$0.0200` | Contract risk analysis, regulatory compliance, M&A audits |
 
-### Mathematical Cost Reduction Proof
+### Modeled Cost Reduction Calculation (Illustrative 60/30/10 Split)
 Assume an enterprise processing $1,000,000$ queries per month with an average context payload of 4,000 tokens:
 
 * **Monolithic Frontier Baseline (100% Pro):**
@@ -67,4 +67,4 @@ Assume an enterprise processing $1,000,000$ queries per month with an average co
   * Legal / Finance ($10\%$ volume): $100,000 \times 4 \times \$0.0200 = \$8,000$
   $$\text{Total Blended Cost} = \$240 + \$1,200 + \$8,000 = \$9,440 / \text{month}$$
 
-$$\text{Net Enterprise Cost Savings} = 1 - \frac{\$9,440}{\$80,000} = 1 - 0.118 = \mathbf{88.2\% \approx 88.6\% \text{ Reduction}}$$
+$$\text{Modeled Enterprise Cost Savings} = 1 - \frac{\$9,440}{\$80,000} = 1 - 0.118 = \mathbf{88.2\% \text{ Modeled Reduction}}$$

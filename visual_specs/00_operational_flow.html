@@ -74,7 +74,7 @@ ul li { margin-bottom: 0.75rem; }
 <div class="subtitle">End-to-End Request Pipeline: HTTP Request to Grounded Response</div>
 
 <div class="pitch-box green">
-  <strong>30-Second Elevator Pitch:</strong> Every user query passes through 11 sequential stages, each with a strict latency budget, security checkpoint, or quality gate. The pipeline is designed to serve Cache Hits in under 15ms, Text RAG in under 600ms, and Multimodal Video RAG in under 2.5 seconds — with zero hallucinations guaranteed by the RAG Triad Observability layer.
+  <strong>30-Second Elevator Pitch:</strong> Every user query passes through 11 sequential stages, each with a target latency budget, security checkpoint, or risk-tiered quality gate. Design targets specify Cache Hits in under 15ms, Standard-Path Text RAG streaming in under 600ms TTFT (with trailing groundedness verification), Strict Legal/Finance buffered responses in 1.5–2.5s E2E, and Multimodal Video RAG in under 2.5 seconds.
 </div>
 
 <h2>Full Pipeline Diagram</h2>
@@ -157,7 +157,7 @@ HTTP REQUEST (Headers: Bearer JWT | Body: Query + Modality)
 <p>Every point in the pipeline where A.X.I.O.M. exits gracefully instead of hallucinating:</p>
 <ul>
   <li><span class="badge">Context Relevance &lt; 0.40</span> → Block LLM call, return knowledge gap message</li>
-  <li><span class="badge">Groundedness &lt; 1.00</span> → Strip unbacked claims, return partial answer with citation gap warning</li>
+  <li><span class="badge">Groundedness &lt; 0.90</span> → Standard Path: emit trailing Low-Grounding warning + skip Redis cache; Strict Path (Legal/Finance): hard-block output</li>
   <li><span class="badge">Circuit Breaker OPEN</span> → Route to fallback model, never return 500 error</li>
   <li><span class="badge">JWT Invalid/Expired</span> → Return 401, never expose any cached data</li>
 </ul>

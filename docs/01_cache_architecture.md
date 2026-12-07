@@ -37,8 +37,8 @@ USER QUERY INPUT
    │  LLM Generates Raw Response                               │
    │                                                           │
    ▼                                                           │
-[ 6. Output Guardrails (Groundedness Check) ]                  │
-   │  Verifies zero hallucinations & source mapping            │
+[ 6. Output Guardrails (Groundedness >= 0.90) ]                 │
+   │  Validates grounding & source mapping before cache write  │
    │                                                           │
    ▼                                                           │
 [ 7. Write Clean Answer to Redis Cache ]                       │
@@ -70,32 +70,35 @@ A.X.I.O.M. partitions its in-memory cache into three dedicated namespaces to pre
 
 ---
 
-## 3. Cryptographic Role-Scoped Cache Keys
+### Cryptographic Role-Scoped Cache Keys & `O(1)` `PolicyEpoch` Versioning
 
-A critical vulnerability in enterprise RAG systems is **Cache-Layer Data Leakage**: if an executive asks a sensitive financial question and the answer is cached under `query_hash`, an unauthorized junior employee asking the same question could receive the cached privileged answer.
+A critical vulnerability in enterprise RAG systems is **Cache-Layer Data Leakage**: if an executive asks a sensitive financial question and the answer is cached under `query_hash`, an unauthorized junior employee asking the same question could receive the cached privileged answer. A second vulnerability is **Stale-Permission / Stale-Document Serving**: even if Qdrant chunk metadata (`doc_version`) is updated, a Redis cache hit bypasses Qdrant entirely and would serve stale answers until the 24h TTL expires.
 
-A.X.I.O.M. eliminates this via **Cryptographic Role-Scoped Key Derivation**:
+A.X.I.O.M. eliminates both via **Cryptographic Role-Scoped Key Derivation with `PolicyEpoch`**:
 
-$$\text{CacheKey} = \text{Namespace} \parallel \text{SHA256} \Big( \text{TenantID} \parallel \text{DeptID} \parallel \text{ClearanceLevel} \parallel \text{NormalizedQuery} \Big)$$
+$$\text{CacheKey} = \text{Namespace} \parallel \text{SHA256} \Big( \text{TenantID} \parallel \text{DeptID} \parallel \text{ClearanceLevel} \parallel \text{PolicyEpoch} \parallel \text{NormalizedQuery} \Big)$$
 
 ```python
 import hashlib
 
-def generate_role_scoped_cache_key(tenant_id: str, dept_id: str, clearance: int, query: str) -> str:
-    raw_payload = f"{tenant_id}:{dept_id}:{clearance}:{query.strip().lower()}"
+def generate_role_scoped_cache_key(
+    tenant_id: str, dept_id: str, clearance: int, policy_epoch: int, query: str
+) -> str:
+    raw_payload = f"{tenant_id}:{dept_id}:{clearance}:v{policy_epoch}:{query.strip().lower()}"
     crypto_hash = hashlib.sha256(raw_payload.encode('utf-8')).hexdigest()
     return f"cache:text:{crypto_hash}"
 ```
 
 * Even if two users across different departments or clearance tiers submit the exact same string query, their derived cache keys are completely orthogonal.
 * Cross-tenant and cross-clearance cache leakage is **mathematically impossible**.
+* **`O(1)` Instant Invalidation:** Whenever any document is updated/soft-deleted in Qdrant or RBAC permissions change for a tenant/department, the background worker runs one `<0.5ms` command (`INCR epoch:{tenant}:{dept}`). All prior cached keys immediately become cache misses without scanning Redis, and old entries expire naturally via TTL.
 
 ---
 
 ## 4. Cache Creation & Eviction Protocol
 
 ### Pre-Sanitized Write Pattern
-Cache writes execute **strictly downstream** of Output Guardrails. If an LLM response fails the Groundedness check ($<1.00$), the response is suppressed and **never written to Redis**. This invariant guarantees that any future Cache Hit is 100% pre-verified, safe, and can bypass output guardrails with zero validation overhead.
+Cache writes execute **strictly downstream** of Output Guardrails. If an LLM response fails the Groundedness check ($<0.90$), the response is **never written to Redis** (on the Standard Path it is flagged with a trailing Low-Grounding warning; on the Strict Legal/Finance Path it is blocked entirely). This invariant guarantees that any future Cache Hit is pre-verified ($\ge 0.90$ grounded) and safe to serve immediately.
 
 ### Redis Memory Configuration
 ```ini
@@ -108,4 +111,4 @@ appendonly no # In-memory volatile cache does not require AOF persistence
 
 * **Eviction Policy:** `allkeys-lru` automatically evicts least-recently-used keys when RAM pressure reaches 16GB.
 * **Time-to-Live (TTL):** Every cache entry is stamped with a 24-hour expiration (`EXPIRE key 86400`).
-* **Active Invalidation:** When a document is updated or soft-deleted in the Ingestion ETL pipeline, a background worker publishes an invalidation event that executes `SCAN` and `UNLINK` on all keys tagged with that document ID.
+* **Active `O(1)` Invalidation (`PolicyEpoch`):** Instead of slow `O(N)` Redis `SCAN`/`UNLINK` sweeps, document updates/purges or RBAC clearance changes increment the per-department `PolicyEpoch` counter (`INCR epoch:{tenant}:{dept}`), instantly versioning out stale entries in `<0.5ms`.

@@ -283,12 +283,12 @@ USER QUERY INPUT
    │  LLM Generates Raw Response                               │
    │                                                           │
    ▼                                                           │
-[ 6. OUTPUT GUARDRAILS (CRAG Verification) ]                   │
-   │  Validates zero hallucinations & safety compliance        │
+[ 6. OUTPUT GUARDRAILS (Groundedness >= 0.90) ]                │
+   │  Validates grounding & safety before cache write          │
    │                                                           │
    ▼                                                           │
 [ 7. 💾 WRITE CLEAN ANSWER TO REDIS CACHE ]                    │
-   │  Stores V_128 + Answer + TTL (24h) in Redis RAM           │
+   │  Stores V_128 + Answer + PolicyEpoch + TTL (24h) in RAM   │
    │                                                           │
    └───────────────────────────────────────────────────────────┘
         </div>
@@ -320,11 +320,148 @@ USER QUERY INPUT
 
       <div class="file-card">
         <div class="file-title">3. Video & Audio Cache Store (Namespace: cache:multimodal)</div>
-        <div class="file-desc">Caches MP4 videos, speech voice notes, and audio streams.</div>
+        <div class="file-desc">Caches MP4 videos, speech voice notes, customer call recordings, and acoustic audio streams.</div>
+        
+        <div style="margin-top: 1rem; margin-bottom: 1rem;">
+          <strong style="color: var(--accent-cyan); font-size: 0.95rem;">Audio Cache Operational Flowchart:</strong>
+          <div class="diagram" style="margin-top: 0.5rem; line-height: 1.3;">
+INCOMING AUDIO QUERY (.wav / .mp3 / voice note)
+   │
+   ▼
+[ 1. Input Guardrails & JWT Validation (<5ms) ]
+   │
+   ▼
+[ 2. Tier 0: Chromaprint Acoustic Fingerprint Lookup (<2ms) ]
+   │  Extracts acoustic frequency energy transitions (waveform hash)
+   │  Hamming Distance ≤ 2 in Redis RAM
+   │
+   ├──► [ TIER 0 HIT! ] ────────────────────────────────────────┐
+   │    Exact same audio clip/voicemail (re-encoded or mp3/wav) │
+   │                                                            │
+   ▼ (TIER 0 MISS: Hamming > 2)                                 │
+[ 3. Call Audio Embedding Pipeline ONCE (~100ms) ]              │
+   │  • WhisperX: Transcribes words & embeds to V_speech (128d) │
+   │  • CLAP: Embeds raw sound waveform to V_acoustic (512d)    │
+   │                                                            │
+   ▼                                                            │
+[ 4. Tier 1: Multi-Vector Redis RAM Search (~15ms) ]            │
+   │  • Speech Cosine Similarity ≥ 0.92 (Different voices)      │
+   │  • Acoustic Cosine Similarity ≥ 0.90 (Alarms/sound states) │
+   │                                                            │
+   ├──► [ TIER 1 HIT! ] ────────────────────────────────────────┼──► RETURN INSTANT VERIFIED
+   │    Semantic speech or acoustic match found                 │    ANSWER & CITATIONS
+   │                                                            │    (Bypasses Qdrant & LLM!)
+   ▼ (TIER 1 MISS)                                              │
+[ 5. Full Audio RAG Pipeline in Qdrant (~1.5s - 2.5s) ]         │
+   │  Reuses V_speech & V_acoustic (Zero-redundancy reuse!)     │
+   │  Searches call transcripts & acoustic payloads in Qdrant   │
+   │                                                            │
+   ▼                                                            │
+[ 6. Output Guardrails (Groundedness Check) ]                   │
+   │                                                            │
+   ▼                                                            │
+[ 7. Write Clean Answer + Chromaprint + Vectors to Redis ]      │
+   │  TTL: 24 Hours (`EXPIRE 86400`)                            │
+   │                                                            │
+   └────────────────────────────────────────────────────────────┘
+          </div>
+        </div>
+
+        <div class="flowchart-box">
+          <div class="flowchart-title">VIDEO CACHE FLOW (TIER 0 SEQUENTIAL pHASH + TIER 1 3-STREAM FUSION: CLIP + WhisperX + CLAP)</div>
+          <div class="ascii-flow">
+[ INCOMING VIDEO QUERY (MP4 / WebM / RTSP Stream) ]
+  │
+  ▼
+[ 1. Input Guardrails & JWT Claims Validation ]
+  │  Validates Tenant + Department + Clearance (<10ms)
+  │
+  ▼
+[ 2. Tier 0: Temporal Keyframe Sequence pHash (<5ms) ]
+  │  Extracts 1 frame/sec over query clip duration.
+  │  Computes 64-bit DCT pHash per frame.
+  │  Evaluates Mean Hamming Distance across sequence in Redis RAM.
+  │
+  ├──► [ TIER 0 HIT! ] ────────────────────────────────────────┬──► RETURN INSTANT VERIFIED
+  │    Mean Hamming Distance ≤ 3 across keyframes               │    VIDEO TIMESTAMP, ANSWER &
+  │    (Exact video/rescaled clip duplicate!)                   │    KEYFRAME (Bypasses all GPUs!)
+  │                                                            │
+  ▼ (TIER 0 MISS: Mean Hamming > 3)                            │
+[ 3. Video Preprocessing & Multi-Stream Decomposition (~200ms) ]│
+  │  ┌─────────────────────────────────────────────────────┐   │
+  │  │ STREAM 1: PySceneDetect Keyframe Extraction         │   │
+  │  │           └──► Keyframe ViT (CLIP / SigLIP) ──► V_vis│  │
+  │  │ STREAM 2: WhisperX Speech-to-Text Pipeline          │   │
+  │  │           └──► Matryoshka 128d Embedding   ──► V_spch│  │
+  │  │ STREAM 3: CLAP Audio Mel-Spectrogram Pipeline       │   │
+  │  │           └──► CLAP Audio Encoder 512d     ──► V_acst│  │
+  │  └─────────────────────────────────────────────────────┘   │
+  │                                                            │
+  ▼                                                            │
+[ 4. Tier 1: Multimodal 3-Stream Fusion Redis RAM Search (~25ms) ]
+  │  Evaluates Joint Weighted Cosine Similarity in Redis RAM:  │
+  │  Score = w1·Sim(V_spch) + w2·Sim(V_vis) + w3·Sim(V_acst)   │
+  │  Default weights: w1=0.45 (Speech), w2=0.35 (Visuals),     │
+  │                   w3=0.20 (Acoustics/Environmental Audio)  │
+  │                                                            │
+  ├──► [ TIER 1 HIT! ] ────────────────────────────────────────┼──► RETURN VERIFIED ANSWER,
+  │    Score ≥ 0.90 (Semantic multi-stream match found!)       │    KEYFRAMES & CITATIONS
+  │                                                            │
+  ▼ (TIER 1 MISS: Score < 0.90)                                │
+[ 5. Full Video RAG Pipeline in Qdrant (~1.8s - 3.2s) ]        │
+  │  Reuses V_vis, V_spch, V_acst (Zero-redundancy reuse!)      │
+  │  Executes Hierarchical Chapter/Clip retrieval in Qdrant    │
+  │                                                            │
+  ▼                                                            │
+[ 6. Output Guardrails (Hallucination & Timestamp Grounding) ] │
+  │                                                            │
+  ▼                                                            │
+[ 7. Write Clean Answer + Temporal pHash + 3 Vectors to Redis ]│
+  │  TTL: 24 Hours (`EXPIRE 86400`)                            │
+  └────────────────────────────────────────────────────────────┘
+          </div>
+        </div>
+
         <ul class="file-points">
-          <li><strong>Audio Cache:</strong> Chromaprint acoustic waveform fingerprinting (Hamming $\le 2$, <code>< 2ms</code>) + Whisper transcript Matryoshka vector.</li>
-          <li><strong>Video Cache:</strong> Keyframe sequence `pHash` (1 frame/sec, mean Hamming $\le 3$, <code>< 5ms</code>) + Whisper transcript alignment.</li>
+          <li><strong>Audio Tier 0 (Chromaprint Acoustic Fingerprint):</strong> Extracts frequency energy transitions into a compact hash. Matches identical voicemails or audio clips re-encoded across bitrates/containers (Hamming Distance $\le 2$, <code>< 2ms</code>).</li>
+          <li><strong>Audio Tier 1 (WhisperX Transcripts + CLAP Vectors):</strong> 128d Matryoshka transcript vector (Cosine $\ge 0.92$) catches different speakers asking the same question; 512d CLAP vector (Cosine $\ge 0.90$) matches acoustic environments (background alarms, emotional tone, screeching bearings).</li>
+          <li><strong>Video Tier 0 (Temporal Keyframe Sequence pHash):</strong> Extracts 1 frame/sec DCT perceptual hash, evaluating Mean Hamming Distance $\le 3$ in <code>< 5ms</code> across keyframes to catch re-encoded or trimmed video clips.</li>
+          <li><strong>Video Tier 1 (3-Stream Fusion):</strong> Fuses visual semantics ($V_{\text{visual}}$ via CLIP/SigLIP), spoken dialogue semantics ($V_{\text{speech}}$ via WhisperX 128d Matryoshka), and non-speech acoustic scene features ($V_{\text{acoustic}}$ via CLAP 512d) using weighted similarity: $S = w_1 \cdot \text{Sim}(V_{\text{speech}}) + w_2 \cdot \text{Sim}(V_{\text{visual}}) + w_3 \cdot \text{Sim}(V_{\text{acoustic}}) \ge 0.90$.</li>
         </ul>
+
+        <!-- Video 3-Scenario Deep Dive Breakdown -->
+        <div class="file-title" style="margin-top: 1.5rem; margin-bottom: 0.75rem;">Video Cache Execution: 3 Concrete Production Scenarios</div>
+        <div style="display: flex; flex-direction: column; gap: 1rem;">
+          <div style="background: rgba(16, 185, 129, 0.08); border-left: 4px solid #10b981; padding: 1rem; border-radius: 4px;">
+            <div style="font-weight: 700; color: #10b981; margin-bottom: 0.35rem;">Example 1: Tier 0 Cache HIT (Identical Incident, Different Bitrate/Container)</div>
+            <p style="font-size: 0.88rem; line-height: 1.5; margin-bottom: 0.5rem;">
+              <strong>Scenario:</strong> SRE records a 1080p 60fps MP4 terminal pod crash error. Two hours later, another engineer saves the clip from Slack as a compressed 720p 30fps WebM and uploads it.
+            </p>
+            <p style="font-size: 0.85rem; color: var(--text-muted); line-height: 1.45;">
+              <strong>Execution Flow:</strong> Extracts 1 frame/sec DCT pHash array. Fast CPU bitwise XOR yields Mean Hamming Distance of <code>1.2 ≤ 3</code>. Instant <strong>Tier 0 HIT in 4.2ms</strong>! GPUs touched: <strong>0</strong> (WhisperX, CLIP, CLAP, and Qdrant are completely bypassed).
+            </p>
+          </div>
+
+          <div style="background: rgba(59, 130, 246, 0.08); border-left: 4px solid #3b82f6; padding: 1rem; border-radius: 4px;">
+            <div style="font-weight: 700; color: #3b82f6; margin-bottom: 0.35rem;">Example 2: Tier 1 Cache HIT (Different Camera Angle & Paraphrased Words, Same Event)</div>
+            <p style="font-size: 0.88rem; line-height: 1.5; margin-bottom: 0.5rem;">
+              <strong>Scenario:</strong> Assembly line robot arm collision. Cached query used an overhead CCTV camera with audio: <em>"Line B robot arm jammed at station 4"</em> + metallic crash sound. Incoming query is a handheld ground-level smartphone video: <em>"Station 4 arm collided with conveyor belt."</em>
+            </p>
+            <p style="font-size: 0.85rem; color: var(--text-muted); line-height: 1.45;">
+              <strong>Execution Flow:</strong> Tier 0 pHash fails (Hamming <code>28 > 3</code> due to perspective shifts). Backend runs feature extraction once: $V_{\text{visual}}$ (CLIP), $V_{\text{speech}}$ (WhisperX 128d), $V_{\text{acoustic}}$ (CLAP 512d). Redis evaluates Joint Score: $(0.45 \times 0.94) + (0.35 \times 0.86) + (0.20 \times 0.93) = \mathbf{0.910 \ge 0.90}$. Instant <strong>Tier 1 HIT in 26ms</strong> (bypasses Qdrant & LLM!).
+            </p>
+          </div>
+
+          <div style="background: rgba(239, 68, 68, 0.08); border-left: 4px solid #ef4444; padding: 1rem; border-radius: 4px;">
+            <div style="font-weight: 700; color: #ef4444; margin-bottom: 0.35rem;">Example 3: Cache MISS (Unseen Defect / New Modality Query)</div>
+            <p style="font-size: 0.88rem; line-height: 1.5; margin-bottom: 0.5rem;">
+              <strong>Scenario:</strong> Drone video inspection of a high-voltage electrical substation. Smoke billows from an insulator bushing with continuous electrical arcing buzz. Inspector says: <em>"Substation 12 secondary transformer smoking."</em>
+            </p>
+            <p style="font-size: 0.85rem; color: var(--text-muted); line-height: 1.45;">
+              <strong>Execution Flow:</strong> Tier 0 fails (Hamming <code>34 > 3</code>). Tier 1 fails (Top joint score in Redis is <code>0.61 << 0.90</code>). <strong>Zero-Redundancy Handoff:</strong> The exact same in-memory tensors ($V_{\text{visual}}, V_{\text{speech}}, V_{\text{acoustic}}$) pass directly to Qdrant without re-embedding. RAG pipeline generates and validates the response, then writes clean answer + pHash + 3 vectors to Redis (24h TTL) in <strong>2.4s</strong>.
+            </p>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -382,6 +519,13 @@ maxmemory-policy allkeys-lru
         <div class="question">Q3: Why use pHash for images instead of running CLIP for everything?</div>
         <div class="answer">
           <p><code>pHash</code> is pure bitwise CPU math executing in <code>< 1ms</code>. It matches identical, cropped, or resized photos without running a neural network. CLIP requires a forward pass (~20ms). By chaining <code>pHash</code> (Tier 0) before CLIP (Tier 1), we handle 80% of duplicate image uploads instantly without touching the GPU.</p>
+        </div>
+      </div>
+
+      <div class="qa-card">
+        <div class="question">Q4: In Video Caching, why can't you just use Visual CLIP and Speech WhisperX? Why is CLAP required?</div>
+        <div class="answer">
+          <p><strong>Because video is 3 physical streams, not 2.</strong> Spoken speech transcription (WhisperX) completely drops non-linguistic sound events (machinery grinding, fire alarms, electrical arcing, glass shattering, gunshots, emotional tone of screams). A static camera may show no visual change during a critical acoustic failure (e.g. turbine bearings vibrating violently). <strong>CLAP</strong> provides the 512d audio spectrogram vector ($V_{\text{acoustic}}$). In Tier 1 video caching, our joint fusion formula: <code>Score = 0.45·Sim(V_speech) + 0.35·Sim(V_visual) + 0.20·Sim(V_acoustic) ≥ 0.90</code> prevents false negatives on silent visual events or speech-less acoustic failures.</p>
         </div>
       </div>
     </section>

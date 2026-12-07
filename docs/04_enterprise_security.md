@@ -65,11 +65,12 @@ A.X.I.O.M. structures corporate knowledge into four discrete clearance levels:
 
 ---
 
-## 4. Role-Scoped Cache Key Isolation
+## 4. Role-Scoped Cache Key Isolation & `PolicyEpoch` Invalidation
 
-To ensure cached responses inherit the same Zero-Trust guarantees as vector search, every cache entry is derived via cryptographic hashing:
+To ensure cached responses inherit the same Zero-Trust guarantees as vector search—and never serve stale answers after a clearance downgrade or document purge—every cache entry is derived via cryptographic hashing with a per-department `PolicyEpoch` version counter:
 
-$$\text{CacheKey} = \text{SHA256}\Big( \text{TenantID} \parallel \text{DeptID} \parallel \text{ClearanceLevel} \parallel \text{NormalizedQuery} \Big)$$
+$$\text{CacheKey} = \text{SHA256}\Big( \text{TenantID} \parallel \text{DeptID} \parallel \text{ClearanceLevel} \parallel \text{PolicyEpoch} \parallel \text{NormalizedQuery} \Big)$$
 
 * **Cross-Tenant Barrier:** Tenant A and Tenant B asking the exact same question produce completely disjoint cache keys.
 * **Privilege Escalation Immunity:** A Level 1 employee asking the exact same question as a Level 3 executive cannot hit the Level 3 cached answer.
+* **`O(1)` Revocation / Freshness:** When a user's department permissions change or a restricted document is purged, incrementing `epoch:{tenant}:{dept}` (`<0.5ms` in Redis) immediately renders all prior cached keys unreachable without scanning Redis.

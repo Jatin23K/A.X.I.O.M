@@ -59,7 +59,7 @@
       <ul>
         <li><strong>Question:</strong> Is every claim in the generated answer supported by verbatim text in the retrieved context?</li>
         <li><strong>Formula:</strong> <code>Groundedness = LLM_Claims_Backed_by_Context / Total_LLM_Claims</code></li>
-        <li><strong>Target:</strong> 1.00 (100% — zero tolerance for unbacked claims)</li>
+        <li><strong>Target:</strong> ≥ 0.90 (calibrated for benign paraphrasing without excessive false blocks)</li>
         <li><strong>Failure Mode:</strong> LLM invents specific numbers, dates, or names not in context</li>
       </ul>
 
@@ -90,7 +90,7 @@ Trace_ID: 'TRC_4f6eea4f'
   ├── Span 11: citation_mapping       duration: 8.2ms
   └── Span 12: redis_cache_write      duration: 4.1ms
 
-Total: 847.3ms | RAG Triad: CR=0.92, G=1.00, AR=0.91 | Cost: $0.0014
+Target Trace: 540.6ms TTFT | RAG Triad: CR=0.92, G=0.96, AR=0.91 | Modeled Cost: $0.0014
 </pre>
     </div>
 
@@ -107,11 +107,11 @@ Total: 847.3ms | RAG Triad: CR=0.92, G=1.00, AR=0.91 | Cost: $0.0014
           </ul>
         </li>
         <li>
-          <strong>Groundedness &lt; 1.00:</strong>
+          <strong>Groundedness &lt; 0.90:</strong>
           <ul>
-            <li><strong>Action:</strong> Strip unbacked claims from response before serving</li>
-            <li><strong>Response:</strong> Partial answer with banner: 'Some claims could not be verified against source documents and have been removed.'</li>
-            <li><strong>Telemetry:</strong> Flag specific unbacked claim text for LLM temperature tuning</li>
+            <li><strong>Standard Path (HR/Support/Eng):</strong> Emit trailing SSE Low-Grounding warning banner + skip Redis cache write</li>
+            <li><strong>Strict Path (Legal/Finance):</strong> Hard-block buffered response and return Safe Failure notice</li>
+            <li><strong>Telemetry:</strong> Log OpenTelemetry grounding alert for prompt/retrieval tuning</li>
           </ul>
         </li>
         <li>
