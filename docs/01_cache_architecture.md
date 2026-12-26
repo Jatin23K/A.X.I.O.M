@@ -111,4 +111,4 @@ appendonly no # In-memory volatile cache does not require AOF persistence
 
 * **Eviction Policy:** `allkeys-lru` automatically evicts least-recently-used keys when RAM pressure reaches 16GB.
 * **Time-to-Live (TTL):** Every cache entry is stamped with a 24-hour expiration (`EXPIRE key 86400`).
-* **Active `O(1)` Invalidation (`PolicyEpoch`):** Instead of slow `O(N)` Redis `SCAN`/`UNLINK` sweeps, document updates/purges or RBAC clearance changes increment the per-department `PolicyEpoch` counter (`INCR epoch:{tenant}:{dept}`), instantly versioning out stale entries in `<0.5ms`.
+* **Active `O(1)` Invalidation (`PolicyEpoch`) & Churn Trade-Off:** Instead of slow `O(N)` Redis `SCAN`/`UNLINK` sweeps, RBAC clearance changes and critical document purges increment the per-department `PolicyEpoch` counter (`INCR epoch:{tenant}:{dept}`), instantly versioning out stale entries in `<0.5ms`. For high-churn departments (e.g., Engineering CI/CD docs updated dozens of times per hour), epoch bumps are debounced on a 5-minute batch window (or paired with shorter TTLs) to prevent cache stampedes.

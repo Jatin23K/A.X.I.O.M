@@ -38,9 +38,10 @@ stateDiagram-v2
 * **OPEN (Tripped State):** If 5 consecutive failures occur or error rate exceeds 50%, the circuit breaker trips to OPEN. All traffic bypasses the primary provider for 60 seconds and immediately falls back.
 * **HALF-OPEN (Canary Recovery):** After the 60-second cooldown, a single canary request is dispatched. If successful, the circuit resets to CLOSED; if it fails, the circuit re-enters OPEN for another 60 seconds.
 
-### The 4-Tier Fallback Cascade
+### The 4-Tier Fallback Cascade (Risk-Tiered Policy)
 ```text
-Primary (Gemini 2.5 Pro) ──► Fast Fallback (Gemini 2.5 Flash) ──► Light Fallback (Gemini 2.5 Flash-Lite) ──► Sovereign Local (Ollama / Llama-3-8B)
+Standard Path (HR / Eng): Primary (Flash / Flash-Lite) ──► Secondary Cloud Tier ──► Sovereign Local (Ollama / Llama-3-8B)
+Strict Path (Legal / Fin): Primary (Gemini 2.5 Pro) ──► Retry / Fail-Closed (HTTP 503) — never silently downgrades compliance audits to an 8B model
 ```
 
 ---

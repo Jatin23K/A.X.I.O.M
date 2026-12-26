@@ -14,7 +14,7 @@ INPUT QUERY
 [ Modality Router ]
   │
   ├──► TEXT QUERY ──────────► Matryoshka Embedding → BM25+HNSW RRF → Cross-Encoder → LLM
-  ├──► IMAGE QUERY ─────────► CLIP Query Vector → ColPali MaxSim → VLM
+  ├──► IMAGE QUERY ─────────► ColPali Query Token Embeddings (PaliGemma-3B) → ColPali MaxSim → VLM
   ├──► AUDIO QUERY (Text) ──► WhisperX Embed → V_speech + V_acoustic → LLM
   ├──► AUDIO QUERY (Sound) ──► CLAP Embed → V_acoustic search → LLM
   └──► VIDEO QUERY ──────────► CLIP+WhisperX+CLAP → 3-Stream RRF → VLM
