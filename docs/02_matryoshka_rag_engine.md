@@ -1,7 +1,7 @@
 # A.X.I.O.M. — Module 02: Matryoshka RAG Engine
 ## Two-Stage Coarse-to-Fine Hybrid Retrieval with Dimension-Truncated MRL
 
-> **Elevator Summary:** A.X.I.O.M.'s Matryoshka RAG Engine utilizes a two-stage coarse-to-fine hybrid search architecture. During indexing, we employ Hierarchical Parent-Child Chunking and pre-normalize Matryoshka embeddings so that Cosine similarity simplifies to CPU SIMD Dot Product. At query time, HyDE generates a hypothetical document vector to boost precision by +24%. Stage 1 executes an ultra-fast 128-dim Matryoshka HNSW vector search ($<5\text{ms}$) combined with BM25 sparse keyword search via Reciprocal Rank Fusion (RRF). Stage 2 applies a Cross-Encoder reranker to extract the Top-5 pristine parent context chunks for LLM prompt assembly.
+> **Elevator Summary:** A.X.I.O.M.'s Matryoshka RAG Engine utilizes a two-stage coarse-to-fine hybrid search architecture. During indexing, we employ Hierarchical Parent-Child Chunking and pre-normalize Matryoshka embeddings so that Cosine similarity simplifies to CPU SIMD Dot Product. Stage 1 executes an ultra-fast 128-dim Matryoshka HNSW vector search ($<5\text{ms}$ target) combined with BM25 sparse keyword search via Reciprocal Rank Fusion (RRF), keeping default Text RAG retrieval under `<200ms`. For short, ambiguous, or low-recall queries, an **optional HyDE query-expansion path** generates a hypothetical document vector before retrieval (trading extra LLM latency for higher recall). Stage 2 applies a Cross-Encoder reranker to extract the Top-5 pristine parent context chunks for LLM prompt assembly.
 
 ---
 
@@ -28,7 +28,7 @@
              ▼
 === QUERY FETCHING PHASE ===
              │
-[ 4. User Query ] ──► [ HyDE Transform ] ──► Generate Hypothetical Doc Vector (+24% Precision)
+[ 4. User Query ] ──► [ Optional HyDE Path ] (Triggered only on short/ambiguous or low-recall queries)
              │
              ├─────────────────────────────────────────────────┐
              │ (Dense Vector Branch)                           │ (Sparse Keyword Branch)
@@ -65,7 +65,7 @@ A.X.I.O.M. resolves this via **Hierarchical Decoupling**:
 * **Metadata Pointer:** Each child chunk payload contains a reference pointer: `{"parent_id": "doc_101_parent_4"}`.
 
 ### 2. Matryoshka Representation Learning (MRL) & L2 Normalization
-Matryoshka embeddings are trained such that information density is concentrated in the earliest dimensions. Truncating the vector to the first 128 dimensions retains $>97\%$ of the full 1536-dimensional representation's retrieval performance while cutting memory usage by 91.7%:
+Matryoshka embeddings concentrate information density in the earliest dimensions. Truncating from 1536d to 128d cuts RAM usage by **91.7%** for fast Stage 1 coarse candidate retrieval, while Stage 2 Cross-Encoder reranking (and optional full-1536d disk rescoring) recovers fine-grained ranking precision:
 
 $$\text{RAM Footprint Reduction} = 1 - \frac{128 \times 4 \text{ bytes}}{1536 \times 4 \text{ bytes}} = 1 - \frac{512}{6144} = 91.67\%$$
 
@@ -77,8 +77,8 @@ $$\text{RAM Footprint Reduction} = 1 - \frac{128 \times 4 \text{ bytes}}{1536 \t
 
 ## 3. Query Retrieval & Fusion Phase
 
-### 1. HyDE (Hypothetical Document Embeddings)
-User questions are frequently brief, ambiguous, and syntactically dissimilar to formal enterprise documentation. A.X.I.O.M. passes the raw query through a zero-shot generator to produce a synthetic hypothetical answer chunk before embedding. Matching hypothetical answer vectors to factual document vectors eliminates the question-document syntactic divergence and boosts retrieval precision by +24%.
+### 1. Optional HyDE (Hypothetical Document Embeddings)
+User questions are occasionally brief, ambiguous, and syntactically dissimilar to formal enterprise documentation. Because running a HyDE LLM call on every request adds ~300–800ms before retrieval (which would breach the `<200ms` fast-path retrieval budget), A.X.I.O.M. gates HyDE as an **optional expansion path** triggered only on ambiguous or low-recall queries (where literature benchmarks report up to ~20–24% retrieval precision gains on zero-shot dense retrieval).
 
 ### 2. Reciprocal Rank Fusion (RRF)
 To prevent dense vector search from missing exact alphanumeric keywords (e.g., error codes, product model numbers, specific IDs), A.X.I.O.M. merges the Top-50 dense HNSW candidates with the Top-50 BM25 sparse candidates using RRF with a standard smoothing constant $k=60$:

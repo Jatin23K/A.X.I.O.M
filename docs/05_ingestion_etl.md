@@ -1,7 +1,7 @@
 # A.X.I.O.M. — Module 05: Ingestion ETL & Stale Index Purge
 ## Asynchronous CQRS Write Pipeline · Soft-Delete Versioning · Department Retention Policies
 
-> **Elevator Summary:** A.X.I.O.M. completely decouples its data lifecycle into two independent architectural paths: the **Read Side** (live user query serving with $<15\text{ms}$ cache and $<600\text{ms}$ RAG SLAs) and the **Write Side** (background document ingestion, embedding generation, and index management). This CQRS (Command Query Responsibility Segregation) pattern guarantees that ingesting 500-page enterprise PDFs or 4-hour video tutorials never causes latency spikes or blocks live user queries. Document lifecycles are governed by a 3-state Soft-Delete protocol and decentralized Department Retention Policies.
+> **Elevator Summary:** A.X.I.O.M. completely decouples its data lifecycle into two independent architectural paths: the **Read Side** (live user query serving with `<15ms` target cache, `<600ms` Standard Streaming TTFT, and `1.5–2.5s` Strict Legal/Finance buffered E2E targets) and the **Write Side** (background document ingestion, embedding generation, and index management). This CQRS (Command Query Responsibility Segregation) pattern guarantees that ingesting 500-page enterprise PDFs or 4-hour video tutorials never causes latency spikes or blocks live user queries. Document lifecycles are governed by a 3-state Soft-Delete protocol, `O(1)` `PolicyEpoch` cache invalidation, and decentralized Department Retention Policies.
 
 ---
 
@@ -22,7 +22,7 @@
 ┌────────────────────────────▼────────────────────────────┐
 │               READ SIDE (Synchronous Live)              │
 │  Client Query → API Gateway → Cache → RAG → LLM Output  │
-│  Primary Goal: Sub-15ms Cache Hits, Hard SLAs (<600ms)  │
+│  Primary Goal: <15ms Cache Target, <600ms Standard TTFT │
 └─────────────────────────────────────────────────────────┘
 ```
 
@@ -48,10 +48,10 @@ When a new document or media file is submitted, the ingestion engine executes as
    * Flags older versions as `is_active_version = false` with a `soft_deleted_at` timestamp.
 6. **LOAD (Qdrant Point Upsert):**
    * Writes new vector records and metadata payloads to Qdrant with `is_active_version = true`.
-7. **CACHE INVALIDATION:**
-   * Emits an asynchronous cache invalidation event:
-     `REDIS.UNLINK(SCAN "cache:*:DOC_ID:*")`
-   * Ensures stale cached answers derived from outdated document versions are instantly purged.
+7. **CACHE INVALIDATION (`O(1)` `PolicyEpoch`):**
+   * Increments the per-tenant/department epoch counter in Redis (`<0.5ms`):
+     `REDIS.INCR("epoch:{tenant_id}:{dept_id}")`
+   * Because every role-scoped SHA-256 cache key includes `PolicyEpoch`, incrementing this single integer instantly turns all stale entries for that department into cache misses in `O(1)` time without expensive `O(N)` Redis `SCAN` sweeps (which cannot match SHA-256 hashed keys anyway). Old keys expire naturally via 24h TTL.
 8. **STATUS COMPLETION:**
    * Updates `task_id` status to `SUCCESS` in Redis; emits an audit log to OpenTelemetry.
 
