@@ -24,6 +24,7 @@ venv/
 *.bak
 
 # Private Interview Preparation Collateral
+interview_preparation.html
 preparation.html
 preparation_axiom.html
 *.bat
